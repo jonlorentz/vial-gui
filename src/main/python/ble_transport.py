@@ -82,14 +82,42 @@ class BLEVialDevice:
         await self._client.connect()
         await self._client.start_notify(VIAL_BLE_TX_CHAR_UUID, self._on_notify)
 
+    async def _reconnect(self):
+        """Tear down a stale client and establish a fresh connection.
+
+        The hub drops the GATT link whenever its active slot changes, and
+        bleak clients lose their resolved services on disconnect, so a
+        stale client cannot be reused.
+        """
+        if self._client is not None:
+            try:
+                await self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None
+        await self._connect()
+
+    async def _write_payload(self, payload):
+        for attempt in range(2):
+            try:
+                if self._client is None or not self._client.is_connected:
+                    await self._reconnect()
+                await self._client.write_gatt_char(VIAL_BLE_RX_CHAR_UUID,
+                                                   payload, response=True)
+                return
+            except Exception:
+                if attempt == 1:
+                    raise
+                logging.warning("BLE write failed, reconnecting and retrying")
+                await self._reconnect()
+
     def open_path(self, path):
         _run(self._connect())
 
     def write(self, data):
         # Strip the 0x00 HID report-ID prefix that hidapi convention adds
         payload = data[1:]
-        _run(self._client.write_gatt_char(VIAL_BLE_RX_CHAR_UUID, payload,
-                                          response=True))
+        _run(self._write_payload(payload))
         return len(data)
 
     def read(self, length, timeout_ms=0):
